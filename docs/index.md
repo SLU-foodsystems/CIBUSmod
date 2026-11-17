@@ -19,8 +19,8 @@ Here step-by-step instructions for installing CIBUSmod and other required softwa
 CIBUSmod requires working installations of Python and Git. So, if these are not already installed, do so first.
 
 #### Python
-- Download python from here: https://www.python.org/downloads/windows/
-- CIBUSmod has been tested on version ´3.11.6´, so use that version to be safe
+- Download python from here: https://www.python.org/downloads/release/python-3116/
+- Important to download version ´3.11.6´ as this is the version CIBUSmod has been developed and tested on and may not install or run correctly on other versions 
 - Run the installer. In the installer check “Add python.exe to PATH”
 
 #### Git
