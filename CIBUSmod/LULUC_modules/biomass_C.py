@@ -8,6 +8,9 @@ from ..utils.retriever import ParameterRetriever
 from ..utils.data_attr import DataAttr
 from ..utils.session_db import Session
 
+#time-explicit tracking of areas with woody crops
+
+#woody area, tracking the increase each year
 
 class BiomassC:
     """

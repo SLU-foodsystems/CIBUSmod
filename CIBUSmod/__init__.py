@@ -29,6 +29,7 @@ from .mgmt_modules.cover_crops_mgmt import CoverCropsMgmt
 
 # Import LULUC modules
 from .LULUC_modules.soil_C import SoilC
+from .LULUC_modules.biomass_C import BiomassC
 
 # Import geo distiributor
 from .optimisation.geo_dist import GeoDistributor
