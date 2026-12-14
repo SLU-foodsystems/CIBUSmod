@@ -157,7 +157,7 @@ class WasteAndCircularity(object):
         els = ['VS','COD','N','P','K']
         # Get population connected to WWT
         pop = self.demand.data_attr.get('population_per_region')
-        pop_wwt = self.demand.data_attr.get('population_per_region') * (p('wastewater_share_connected', **pop.index.to_frame().to_dict('list'))/100)
+        pop_wwt = pop * (p('wastewater_share_connected', **pop.index.to_frame().to_dict('list'))/100)
 
         # Create dataframe for incomming VS, COD, N, P, and K
         in_toilet = pd.DataFrame(
@@ -172,12 +172,12 @@ class WasteAndCircularity(object):
         in_food = self.demand.data_attr.get('nutrient_supply').sum()
         in_food = in_food.loc[list(set(in_food.index) & {'N','P','K'})].rename_axis('element')
         in_food = pd.DataFrame(
-            np.outer(pop.transform(lambda x: x/x.sum()), in_food),
+            np.outer(pop_wwt / pop.sum(), in_food),
             index = pop.index,
             columns = in_food.index
         )
         # Update incoming toilet water to N, P, and K based on food consumption
-        in_toilet.update(in_food * (pop_wwt.sum()/pop.sum()))
+        in_toilet.update(in_food)
 
         # Make sure there are no NaNs remaining
         assert ~in_toilet.isna().any().any(), "WasteAndCircularity: NaNs for VS, COD, N, P, or K in incoming toilet water to WWT"
