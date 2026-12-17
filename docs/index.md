@@ -65,6 +65,57 @@ Gurobi is the back-end solver used in CIBUSmod to solve the convex optimisation 
 - Get the license manager “grbgetkey” from here: https://support.gurobi.com/hc/en-us/articles/360059842732-How-do-I-set-up-a-license-without-installing-the-full-Gurobi-package
 - Unpack the “grbgetkey.exe” file in any folder. Open the command prompt and go to that folder. Copy and run the grbgetkey command you got earlier. You should now see some messages and get to decide where to put the license file.
 
+### (Optional) Integrate Codex into JupyterLab
+
+Start with JupyterLab already open and running from your virtual environment (.venv).
+
+1. **Open a terminal in JupyterLab**. Choose File → New → Terminal.
+
+1. **Check if Codex is available** by running the command below.
+    ``` powershell
+    codex --version
+    ```
+
+    If that fails (*"The term 'codex' is not recognized"*), run the Windows installer through the commands below. When prompted, choose not to start Codex now.
+
+    **Install Codex**
+    ``` powershell
+    powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+    ```
+    Now try again with
+    ``` powershell
+    codex --version
+    ```
+    If it still fails, run the commands below to make sure that Codex is found from the JupyterLab terminals. After running these commands, close the terminal and open a new one and try again.
+    ``` powershell
+    if (-not (Test-Path $PROFILE)) {
+        New-Item -ItemType File -Path $PROFILE -Force | Out-Null
+    }
+    Add-Content -Path $PROFILE -Value '$env:Path = "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin;$env:Path"'
+    ```
+    
+1. **Install the Jupyter AI extension**.
+
+    In a JupyterLab terminal, make sure you are in the directory where you installed `CIBUSmod` and activate the virtual environment.
+    ```powershell
+    .venv\Scripts\activate
+    ```
+    Install the Jupyter AI extension.
+    ```powershell
+    pip install --require-virtualenv jupyter-ai-core
+    ```
+
+1. **Close and restart JupyterLab**.
+
+1. **Connect Codex**. Once you have restarted JupyterLab, run the following commands in a new terminal.
+
+    ``` powershell
+    $proxy = (Resolve-Path '.\.venv\Scripts\jupyter-server-mcp-proxy.exe').Path
+    codex mcp add jupyter -- $proxy
+    ```
+
+1. **Done!** Now you can start Codex by running the command `codex` directly in a JupyterLab terminal.
+
 ## Importing CIBUSmod in a Jupyter notebook
 To be able to import `CIBUSmod` in a Jupyter notebook, it first needs to be added to the system path. This is done via Python's `sys` module:
 
