@@ -111,6 +111,7 @@ Start with JupyterLab already open and running from your virtual environment (.v
     ```powershell
     pip install --require-virtualenv jupyter-ai-core
     ```
+
 1. **Close and restart JupyterLab**.
 
 1. **Connect Codex** by running the following commands in a new JupyterLab terminal.
@@ -119,6 +120,7 @@ Start with JupyterLab already open and running from your virtual environment (.v
     $proxy = (Resolve-Path '.\.venv\Scripts\jupyter-server-mcp-proxy.exe').Path
     codex mcp add jupyter -- $proxy
     ```
+
 1. **Done!** Now you can start Codex by running the command `codex` directly in a JupyterLab terminal.
 
 ## Importing CIBUSmod in a Jupyter notebook
