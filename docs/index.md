@@ -72,48 +72,53 @@ Start with JupyterLab already open and running from your virtual environment (.v
 1. **Open a terminal in JupyterLab**. Choose File → New → Terminal.
 
 1. **Check if Codex is available** by running the command below.
+
     ``` powershell
     codex --version
     ```
 
     If that fails (*"The term 'codex' is not recognized"*), run the Windows installer through the commands below. When prompted, choose not to start Codex now.
 
-    **Install Codex**
     ``` powershell
     powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
     ```
+
     Now try again with
+
     ``` powershell
     codex --version
     ```
+
     If it still fails, run the commands below to make sure that Codex is found from the JupyterLab terminals. After running these commands, close the terminal and open a new one and try again.
+
     ``` powershell
     if (-not (Test-Path $PROFILE)) {
         New-Item -ItemType File -Path $PROFILE -Force | Out-Null
     }
     Add-Content -Path $PROFILE -Value '$env:Path = "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin;$env:Path"'
     ```
-    
+
 1. **Install the Jupyter AI extension**.
 
     In a JupyterLab terminal, make sure you are in the directory where you installed `CIBUSmod` and activate the virtual environment.
+
     ```powershell
     .venv\Scripts\activate
     ```
+
     Install the Jupyter AI extension.
+
     ```powershell
     pip install --require-virtualenv jupyter-ai-core
     ```
-
 1. **Close and restart JupyterLab**.
 
-1. **Connect Codex**. Once you have restarted JupyterLab, run the following commands in a new terminal.
+1. **Connect Codex** by running the following commands in a new JupyterLab terminal.
 
     ``` powershell
     $proxy = (Resolve-Path '.\.venv\Scripts\jupyter-server-mcp-proxy.exe').Path
     codex mcp add jupyter -- $proxy
     ```
-
 1. **Done!** Now you can start Codex by running the command `codex` directly in a JupyterLab terminal.
 
 ## Importing CIBUSmod in a Jupyter notebook
