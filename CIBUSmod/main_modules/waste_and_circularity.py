@@ -121,22 +121,18 @@ class WasteAndCircularity(object):
             'energy_use' : ('kWh', 'Total energy use')
         }
 
-        # Create the diferent data attribute tables
+        # Create the different data attribute tables
+        index = self.data_attr.get('feedstock_VS').index
         for table in dfs:
-            df = pd.DataFrame(
-                index = self.data_attr.get('feedstock_VS').index,
-                columns = self.make_data_attribute_columns(table),
-                dtype = float
-            )
-
+            columns = self.make_data_attribute_columns(table)
             if reindex:
                 self.data_attr.update(
                     name = table,
-                    data = self.data_attr.get(table).reindex_like(df)
+                    data = self.data_attr.get(table).reindex(index=index, columns=columns)
                 )
             else:
                 self.data_attr.add(
-                    df,
+                    pd.DataFrame(np.nan, index=index, columns=columns, dtype=float),
                     name = table,
                     unit = dfs[table][0],
                     orig = 'WasteAndCircularity',
@@ -509,11 +505,12 @@ class WasteAndCircularity(object):
         # DISTRIBUTE ACROSS WASTE TREATMENTS ----------------------------------------------------|
 
         # Create df to retrieve treatment shares
+        feedstock_VS = dfs['VS']
+        treatments = self.par.get_unique('treatment') if len(feedstock_VS.columns) else ()
         retrieve_df = pd.DataFrame(
-            index = list(dfs.values())[0].index,
+            index = feedstock_VS.index,
             columns = pd.MultiIndex.from_tuples(
-                [(w, wg, wl, tr) for w,wg,wl in list(dfs.values())[0].columns
-                 for tr in self.par.get_unique('treatment')],
+                [column + (treatment,) for column in feedstock_VS.columns for treatment in treatments],
                 names = ['feedstock', 'feedstock_group', 'feedstock_type', 'treatment']
             )
         )
@@ -548,6 +545,14 @@ class WasteAndCircularity(object):
             warnings.warn(f"WasteAndCircularity: No function to handle waste treatment '{treatment}' found in .treatment_funs")
         else:
             treatment_fun(self)
+
+
+def _update_treatment_output(target, values):
+    """Update matching treatment cells in place, keeping existing values where results are missing."""
+    columns = target.columns.intersection(values.columns)
+    current = target.loc[:, columns]
+    values = values.reindex_like(current)
+    target.loc[:, columns] = current.where(values.isna(), values)
 
 
 # BELOW TREATMENT-SPECIFIC FUNCTIONS ADDED TO .treatment_funs ARE DEFINED
@@ -670,7 +675,8 @@ def anaerobic_digestion(waste:WasteAndCircularity):
         CH4_prod * (12/(12+4*1)) -
         CO2_prod * (12/(12+2*16))
     )
-    digestate_VS = digestate_C * (feedstock_VS/feedstock_C).fillna(0)
+    VS_per_C = (feedstock_VS/feedstock_C).fillna(0)
+    digestate_VS = digestate_C * VS_per_C
 
     # Calculate storage losses of CH4 and CO2 assuming same CH4 frac as
     # in produced biogas [Nm3]
@@ -692,7 +698,7 @@ def anaerobic_digestion(waste:WasteAndCircularity):
         CH4_loss_store * (12/(12+4*1)) -
         CO2_loss_store * (12/(12+2*16))
     )
-    digestate_after_storage['VS'] = digestate_after_storage['C'] * (feedstock_VS/feedstock_C).fillna(0)
+    digestate_after_storage['VS'] = digestate_after_storage['C'] * VS_per_C
 
     # Aggregate VS losses and update data attribute
     VS_loss = pd.concat([
@@ -721,12 +727,13 @@ def anaerobic_digestion(waste:WasteAndCircularity):
 
             if element == 'N':
                 # NOx-N and N2 storage losses are calculated from plant available nitrogen
-                loss_storage.update(
+                _update_treatment_output(
+                    loss_storage,
                     (
-                        multiply_aligned(loss_factors_storage, digestate) *
+                        loss_storage *
                         (waste.par.get_from_frame('digestate_TAN_share', df)/100)
                     )
-                    .loc[:,(slice(None), slice(None), slice(None), slice(None), ['NOx-N', 'N2'])]
+                    .loc[:,(slice(None), slice(None), slice(None), slice(None), ['NOx-N', 'N2'])],
                 )
         else:
             loss_storage = df * 0.0
@@ -784,8 +791,9 @@ def anaerobic_digestion(waste:WasteAndCircularity):
     # so it is handled in that treatment function
     for element in ['C','VS','B0','N','P','K']:
         waste.data_attr.get('feedstock_'+element)[digestate_to_landfill[element].columns] = digestate_to_landfill[element]
-        # Reindex data attribute tables with the added feedstock
-        waste.create_data_attribute_tables(reindex=True)
+
+    # All output indexes come from feedstock_VS, so reindex once after adding digestate.
+    waste.create_data_attribute_tables(reindex=True)
 
     return None
 
@@ -817,8 +825,9 @@ def incineration(waste:WasteAndCircularity):
     )
 
     # Calculate energy production
-    waste.data_attr.get('energy_prod').update(
-        multiply_aligned(energy_prod_efficiency, feedstock_heating_value)
+    _update_treatment_output(
+        waste.data_attr.get('energy_prod'),
+        multiply_aligned(energy_prod_efficiency, feedstock_heating_value),
     )
         
     # Calculate combustion emissions
@@ -834,8 +843,9 @@ def incineration(waste:WasteAndCircularity):
         )
 
         # Calculate emissions
-        waste.data_attr.get(f'losses_{element}').update(
-            multiply_aligned(EFs, feedstock_heating_value)
+        _update_treatment_output(
+            waste.data_attr.get(f'losses_{element}'),
+            multiply_aligned(EFs, feedstock_heating_value),
         )
 
     # No organic fertilisers generated, set to zero
@@ -864,8 +874,9 @@ def landfill(waste:WasteAndCircularity):
         )
 
         # Calculate emissions
-        waste.data_attr.get(f'losses_{element}').update(
-            multiply_aligned(EFs, feedstock_VS)
+        _update_treatment_output(
+            waste.data_attr.get(f'losses_{element}'),
+            multiply_aligned(EFs, feedstock_VS),
         )
 
     # No organic fertilisers generated, set to zero
@@ -874,5 +885,3 @@ def landfill(waste:WasteAndCircularity):
         waste.data_attr.get(f'organic_fertiliser_{element}').loc[:,idx[:,:,:,'landfill']] = 0.0
 
     return None
-
-    
