@@ -1,5 +1,14 @@
+import getpass
+import logging
 import os
+import sys
+import warnings
+from contextlib import ExitStack
+from importlib.metadata import version as package_version
+
 import pandas as pd
+from packaging.version import Version
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from ..utils.verbose_print import verbose_init
@@ -109,35 +118,30 @@ class InputsMgmt(object):
 
         ei_version = ecoinvent_settings['version']
         ei_model = ecoinvent_settings['system_model']
-
-        # Create ecoinvent folder if it does not already exist
-        if not os.path.isdir(path):
-            os.mkdir(path)
-
-        # Get available ecoinvent xml files
-        files_available = os.listdir(path)
+        path = Path(path)
+        path.mkdir(parents=True, exist_ok=True)
 
         # Get inputs and ecoinvent activity ids
         inputs_and_ei_ids = self.par.get_unique(['input','ecoinvent_id'])
 
         # Get ecoinvent data files needed
-        files_needed = ['-'.join(['ecoinvent',ei_version,ei_model,'lci',ei_id])+'.xml'
-                        for ei_id in inputs_and_ei_ids.ecoinvent_id]
-
-        # Get activity ids that need to be downloaded
-        # and download ecoinvent xml files
-        ei_activity_ids_to_download = list({ei_id for ei_id,f in
-                                       zip(inputs_and_ei_ids.ecoinvent_id,files_needed)
-                                       if f not in files_available})
-        if len(ei_activity_ids_to_download)>0:
-            ep = _ei_connect(ei_version,ei_model)
-            _ei_get_files(ep, Path(path), ids=ei_activity_ids_to_download)
+        files_needed = [
+            path / f'ecoinvent-{ei_version}-{ei_model}-lci-{ei_id}.xml'
+            for ei_id in inputs_and_ei_ids.ecoinvent_id
+        ]
+        missing = {
+            ei_id: file
+            for ei_id, file in zip(inputs_and_ei_ids.ecoinvent_id, files_needed)
+            if not file.is_file()
+        }
+        if missing:
+            _ei_get_files(ei_version, ei_model, path, missing)
 
         d=[]
         for inpt, ei_activity_id, file in zip(inputs_and_ei_ids.input,inputs_and_ei_ids.ecoinvent_id,files_needed):
             # Read activity data from ecoinvent xml files
             activity_name, geography_name, reference_unit, ee = \
-                _read_xml(os.path.join(path,file))
+                _read_xml(file)
 
             # Create dataframe and sum flows of the same compound and compartment
             df = (
@@ -285,29 +289,75 @@ class InputsMgmt(object):
             desc = 'Supply chain emissions from input/energy use'
         )
 
-def _ei_connect(ei_version,ei_model):
-
-    u = input('Ecoinvent user name: ')
-    pw = input('Ecoinvent password: ')
-
-    my_settings = Settings(username=u, password=pw)
-
-    ep = EcoinventProcess(my_settings)
-
+def _ei_connect(ei_version, ei_model):
+    settings = Settings()
+    if not settings.username or not settings.password:
+        with warnings.catch_warnings():
+            # Stop before getpass can fall back to visible input.
+            warnings.simplefilter('error', getpass.GetPassWarning)
+            settings = Settings(
+                username=settings.username or getpass.getpass('EcoQuery username (hidden): '),
+                password=settings.password or getpass.getpass('EcoQuery password: '),
+            )
+    ep = EcoinventProcess(settings)
     ep.set_release(version=ei_version, system_model=ei_model)
-    ep.set_release(version="3.7.1", system_model="cutoff")
-
     return ep
 
-def _ei_get_files(ep, path, ids=[]):
-    for i in ids:
-        ep.select_process(dataset_id=i)
-        print('Downloading LCI data for "', ep.get_basic_info()['activity_name'], '"...')
-        ep.get_file(file_type=ProcessFileType.lci, directory=path)
+def _ei_get_files(version, system_model, path, missing):
+    client_version = package_version('ecoinvent-interface')
+    if Version(client_version) < Version('3.0'):
+        raise RuntimeError(
+            f'The active Python environment ({sys.executable}) has '
+            f'ecoinvent-interface {client_version}, which uses the retired '
+            'ecoQuery login flow. Select a notebook kernel with '
+            'ecoinvent-interface 3.1 or install CIBUSmod\'s pinned version '
+            'in the active environment.'
+        )
+
+    instructions = (
+        f'For ecoinvent {version}/{system_model}, use the hidden prompts in an '
+        f'interactive session or configure EI_USERNAME and EI_PASSWORD for '
+        f'an account with access to that release. You can also place the '
+        f'cumulative LCI exports in {path} as '
+        f'ecoinvent-{version}-{system_model}-lci-<id>.xml.'
+    )
+    with ExitStack() as cleanup:
+        # Version 3.1 includes the username in some of its log messages.
+        client_logger = logging.getLogger('ecoinvent_interface')
+
+        def omit_account_logs(record):
+            return '\n    User:' not in record.getMessage()
+
+        client_logger.addFilter(omit_account_logs)
+        cleanup.callback(client_logger.removeFilter, omit_account_logs)
+        try:
+            ep = _ei_connect(version, system_model)
+        except Exception as exc:
+            raise RuntimeError(
+                f'Could not open the ecoQuery release. Missing dataset IDs: '
+                f'{", ".join(sorted(missing))}. {instructions}'
+            ) from exc
+
+        staging = Path(cleanup.enter_context(TemporaryDirectory(dir=path)))
+        for number, (dataset_id, destination) in enumerate(missing.items(), start=1):
+            progress = f'[{number}/{len(missing)}]'
+            try:
+                ep.select_process(dataset_id=dataset_id)
+                downloaded = ep.get_file(
+                    file_type=ProcessFileType.lci, directory=staging
+                )
+                activity_name, _, _, _ = _read_xml(downloaded)
+                downloaded.replace(destination)
+            except Exception as exc:
+                raise RuntimeError(
+                    f'Could not download or read cumulative LCI for ecoinvent '
+                    f'dataset {dataset_id}. {instructions}'
+                ) from exc
+            print(f'{progress} Downloaded ecoinvent LCI for "{activity_name}" (id={dataset_id}).', flush=True)
 
 def _read_xml(file_path):
     # Read xml file
-    xml = minidom.parse(file_path)
+    xml = minidom.parse(os.fspath(file_path))
 
     # Get activity name
     activity_name = xml.getElementsByTagName('activityName')[0].firstChild.nodeValue
@@ -342,12 +392,12 @@ def _read_xml(file_path):
                 # Get value
                 value = element.getAttribute('amount')
 
-        ee.append({
-            'ecoinvent_compartment':compartment,
-            'compound':name,
-            'ecoinvent_unit':unit,
-            'value':float(value)
-        })
+                ee.append({
+                    'ecoinvent_compartment':compartment,
+                    'compound':name,
+                    'ecoinvent_unit':unit,
+                    'value':float(value)
+                })
 
 
 

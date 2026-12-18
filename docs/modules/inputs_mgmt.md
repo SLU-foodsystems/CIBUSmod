@@ -1,6 +1,21 @@
 # `InputsMgmt`
 
-!!! warning
-    Due to a change in the Ecoinvent API the `ecoinvent-interface` package used to access Ecoinvent data no longer works. The solution for now is to manually download LCI data from [https://ecoquery.ecoinvent.org/](https://ecoquery.ecoinvent.org/) and place it in the `data/ecoinvent` folder renamed in the structure "ecoinvent-**[V]**-**[SM]**-lci-**[ID]**.xml", where **[V]** is the ecoinvent database version (e.g. 3.10), **[SM]** is the system model (e.g. cutoff), and **[ID]** is the ID number of the specific activity shown in the URL of each dataset. Note that the file extension must be changed from *.spold* to *.xlm*. The *version* and *system model* must match the version and system model specified in the `ecoinvent_settings` when initialising the `InputsMgmt` module.
+InputsMgmt reads cached cumulative life cycle inventories (LCIs) from the
+`ecoinvent` folder in the configured data directory. When files are missing,
+it attempts to fetch them through `ecoinvent-interface`. CIBUSmod requires
+version 3.1 of this package for the updated ecoQuery login flow.
+
+Sign in to [ecoQuery](https://ecoquery.ecoinvent.org/) in a browser first and
+accept any pending agreements. Your license must include access to the
+requested release and system model.
+In an interactive notebook or terminal, run the usual `InputsMgmt` cell or
+script. If a download is needed, enter any missing credentials in the hidden
+prompts.
+
+For manual setup, select the matching release and system model in ecoQuery,
+then download the **LCI** ecoSpold2 file from each dataset's **Export**
+section. Save it as `data/ecoinvent/ecoinvent-<version>-<system_model>-lci-<id>.xml`,
+using the dataset ID from the error message. A complete cache can be used
+offline.
 
 {{ docstring("CIBUSmod.mgmt_modules.inputs_mgmt.InputsMgmt", "CIBUSmod/mgmt_modules/inputs_mgmt.py") }}

@@ -128,7 +128,11 @@ def do_run(
             crops = crops,
             waste = waste,
             herds = herds,
-            par = cm.ParameterRetriever('InputsMgmt')
+            par = cm.ParameterRetriever('InputsMgmt'),
+            ecoinvent_settings = {
+                'version' : '3.10.1',
+                'system_model' : 'cutoff'
+            }
         )
         
         # Instantiate geo distributor
