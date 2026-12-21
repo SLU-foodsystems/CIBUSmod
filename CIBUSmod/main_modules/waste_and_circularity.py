@@ -57,7 +57,7 @@ class WasteAndCircularity(object):
         # Define function to print progress messages if verbose==True
         vprint = verbose_init(verbose, id_str='WasteAndCircularity')
 
-        if 'wastewater_share_connected' in self.par.data.index.get_level_values('parameter'):
+        if self.par.has_parameter('wastewater_share_connected'):
             vprint('Calculating wastewater treatment ...')
             self.calculate_wastewater()
 

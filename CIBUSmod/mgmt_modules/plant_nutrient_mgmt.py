@@ -147,7 +147,9 @@ class PlantNutrientMgmt():
             self.par.get_from_frame('N_rec_m',yields)
         )
 
-        TAN_req = (TAN_rec * area_per_use)
+        # Older workbooks omit N_adj and use the unadjusted recommendation.
+        N_adj = self.par.get_from_frame('N_adj', yields) if self.par.has_parameter('N_adj') else 1.0
+        TAN_req = TAN_rec * N_adj * area_per_use
 
         # Calculate residual N from crops [kg N]
         self.par.clear()
@@ -168,7 +170,7 @@ class PlantNutrientMgmt():
             TAN_req.sum(axis=1)
             .where(TAN_req.index.get_level_values('crop').isin(sel), 0)
             .groupby(['prod_system', 'region'])
-            .transform(lambda x: x / x.sum())
+            .transform(lambda x: x / x.sum() if x.sum() else 0)
         )
 
         # Calculate adjustment of TAN requirements for residual N

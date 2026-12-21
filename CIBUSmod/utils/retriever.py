@@ -421,6 +421,10 @@ Parameters
 
         self.set()
 
+    def has_parameter(self, parameter):
+        """Return whether the loaded data contains the parameter, regardless of filters."""
+        return parameter in self.data.index.get_level_values('parameter')
+
     def get(self, parameter, warn_if_nan = True, **kwargs):
         '''Method to get values of a parameter under the set filters.
 
