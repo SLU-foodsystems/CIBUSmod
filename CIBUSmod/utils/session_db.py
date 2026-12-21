@@ -782,6 +782,9 @@ class Session(object):
             con.execute("PRAGMA journal_mode=WAL;")
             con.execute("PRAGMA synchronous=NORMAL;")
             con.execute("PRAGMA foreign_keys = 1;")
+            variable_limit = (
+                con.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) if hasattr(con, 'getlimit') else 999
+            )
             cur = con.cursor()
 
             res = cur.execute("""
@@ -805,107 +808,48 @@ class Session(object):
 
             print(f"Writing outputs to '{self.db_path}'")
 
-            for arg in args:
+            # Materialize sparse outputs before competing with other workers for
+            # SQLite's single writer slot. Only resolve shared IDs under the lock.
+            metadata, prepared = _prepare_outputs(args, aggregation_rules)
+            cur.execute("BEGIN IMMEDIATE")
+            cur.executemany("""
+                INSERT OR IGNORE INTO data_attributes(module, attr, metadata)
+                VALUES(?,?,?)
+            """, metadata)
 
-                if _isiterable(arg):
-                    if len(arg)>0 and np.all([isinstance(h,AnimalHerd) for h in arg]):
-                        arg = concat_herds(arg)
-                    else:
-                        warnings.warn('Passed iterable of non-AnimalHerd objects ignored')
-                        continue
+            levels = {}
+            for module, attr, attribute in prepared:
+                attr_id, = cur.execute("""
+                    SELECT attr_id FROM data_attributes WHERE module=? AND attr=?
+                """, (module, attr)).fetchone()
+                lvl_cols, keys, values = _encode_attribute(attribute, cur, levels)
 
-                if hasattr(arg, 'module_name') and hasattr(arg, 'data_attr'):
-
-                    module = arg.module_name
-
-                    # Only include 'scalable' data attributes (i.e. those that can be aggregated)
-                    data_attr_dict = {k : v for k, v in arg.data_attr.items() if v['scalable']}
-
-                    data = [(module, attr, json.dumps(meta)) for attr, meta in data_attr_dict.items()]
-                    cur.executemany("""
-                        INSERT OR IGNORE
-                            INTO data_attributes(module, attr, metadata)
-                            VALUES(?,?,?);
-                    """, data)
-
-                    for attr in data_attr_dict:
-
-                        if arg.data_attr.get(attr) is None:
-                            # Skip any data attribute that is None
-                            continue
-
-                        data_to_write = _get_check_and_clean_data(arg, module, attr)
-
-                        if isinstance(data_to_write, pd.DataFrame|pd.Series) and data_to_write.empty:
-                            # Skip data attributes with no data (e.g. concat_herds() can
-                            # produce an empty DataFrame with unnamed levels when none of
-                            # the constituent herds have this attribute set, which would
-                            # otherwise break level/attribute-table creation below)
-                            continue
-
-                        # Aggregate data according to aggregation rules
-                        if (module, attr) in aggregation_rules:
-                            if isinstance(data_to_write, pd.DataFrame):
-                                agg_lvls = aggregation_rules[(module, attr)]
-                                agg_lvls = [lvl for lvl in agg_lvls if lvl in data_to_write.columns.names]
-                                data_to_write = data_to_write.T.groupby(agg_lvls).sum().T
-
-                        res = cur.execute("""
-                            SELECT attr_id FROM data_attributes
-                                WHERE module=? AND attr=?;
-                        """, (module, attr))
-                        attr_id = res.fetchone()[0]
-
-                        if isinstance(data_to_write, pd.DataFrame|pd.Series):
-                            data_to_write = _level_names_to_integer_key(data_to_write, self.db_path, self.db_timeout, con=con)
-
-                            lvl_cols = data_to_write.index.names
-                            data = pd.concat(
-                                {run_id: data_to_write},
-                                names=['run_id']
-                            ).rename('value').to_frame()
-                        else:
-                            lvl_cols = []
-                            data = pd.DataFrame(
-                                [(run_id,data_to_write)],
-                                columns=['run_id','value']
-                            ).set_index('run_id')
-
-                        # Table creation SQL query
-                        create_qry = f"""
-                            CREATE TABLE IF NOT EXISTS attr_{attr_id} (
-                                run_id INTEGER,"""
-                        for lvl_col in lvl_cols:
-                            create_qry += f"""
-                                {lvl_col} INTEGER NOT NULL,"""
-                        create_qry += """
-                                value NUMERIC,
-                                """
-                        create_qry += f"""
-                                PRIMARY KEY({', '.join(['run_id']+lvl_cols)}),
+                # Table creation SQL query
+                create_qry = f"""
+                    CREATE TABLE IF NOT EXISTS attr_{attr_id} (
+                        run_id INTEGER,"""
+                for lvl_col in lvl_cols:
+                    create_qry += f"""
+                        {lvl_col} INTEGER NOT NULL,"""
+                create_qry += """
+                        value NUMERIC,
                         """
+                create_qry += f"""
+                        PRIMARY KEY({', '.join(['run_id']+lvl_cols)}),
+                """
 
-                        create_qry += """
-                                CONSTRAINT fk_runs
-                                    FOREIGN KEY (run_id)
-                                    REFERENCES runs(run_id)
-                                    ON DELETE CASCADE
-                                    ON UPDATE CASCADE
-                            ) WITHOUT ROWID;
-                        """
+                create_qry += """
+                        CONSTRAINT fk_runs
+                            FOREIGN KEY (run_id)
+                            REFERENCES runs(run_id)
+                            ON DELETE CASCADE
+                            ON UPDATE CASCADE
+                    ) WITHOUT ROWID;
+                """
 
-                        cur.execute(create_qry)
-                        cur.execute(f"DELETE FROM attr_{attr_id} WHERE run_id = ?", (run_id,))
-                        data.to_sql(
-                            name = f"attr_{attr_id}",
-                            con = con,
-                            if_exists = 'append',
-                            index = True,
-                            method = None # 'multi' does not work
-                        )
-
-                else:
-                    warnings.warn(f'Passed object of type {type(arg)} ignored')
+                cur.execute(create_qry)
+                cur.execute(f"DELETE FROM attr_{attr_id} WHERE run_id = ?", (run_id,))
+                _insert_attribute(cur, attr_id, run_id, lvl_cols, keys, values, variable_limit)
 
             timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             cur.execute("""
@@ -1421,112 +1365,122 @@ def _isiterable(obj):
     except TypeError:
         return False
 
-def _level_names_to_integer_key(data, db_path, timeout, con=None):
+def _prepare_outputs(args, aggregation_rules):
+    """Clean and aggregate all modules without holding a database write lock."""
+    metadata, prepared = [], []
+    for arg in args:
 
-    data = data.copy()
+        if _isiterable(arg):
+            if len(arg)>0 and np.all([isinstance(h,AnimalHerd) for h in arg]):
+                arg = concat_herds(arg)
+            else:
+                warnings.warn('Passed iterable of non-AnimalHerd objects ignored')
+                continue
 
-    # Get index and columns levels
-    lvls_axs = [(lvl, 0) for lvl in data.index.names]
-    if isinstance(data, pd.DataFrame):
-        lvls_axs += [(lvl, 1) for lvl in data.columns.names]
+        if hasattr(arg, 'module_name') and hasattr(arg, 'data_attr'):
 
-    own_con = con is None
-    if own_con:
-        con = sqlite3.connect(db_path, timeout=timeout)
+            module = arg.module_name
 
-    try:
-        with con:
-            cur = con.cursor()
+            # Only include 'scalable' data attributes (i.e. those that can be aggregated)
+            data_attr_dict = {k : v for k, v in arg.data_attr.items() if v['scalable']}
 
-            lvl_keys = []
-            for lvl, ax in lvls_axs:
+            data = [(module, attr, json.dumps(meta)) for attr, meta in data_attr_dict.items()]
+            metadata.extend(data)
+            for attr in data_attr_dict:
 
-                cur.execute("""
-                    INSERT OR IGNORE
-                        INTO levels(name)
-                        VALUES(?)
-                """, (lvl,))
+                if arg.data_attr.get(attr) is None:
+                    # Skip any data attribute that is None
+                    continue
 
-                res = cur.execute("""
-                    SELECT lvl_id FROM levels
-                        WHERE name = ?
-                """, (lvl,))
+                data_to_write = _get_check_and_clean_data(arg, module, attr)
 
-                lvl_id = res.fetchone()[0]
-                lvl_keys += ['lvl_'+str(lvl_id)]
+                if isinstance(data_to_write, pd.DataFrame|pd.Series) and data_to_write.empty:
+                    # Skip data attributes with no data (e.g. concat_herds() can
+                    # produce an empty DataFrame with unnamed levels when none of
+                    # the constituent herds have this attribute set, which would
+                    # otherwise break level/attribute-table creation below)
+                    continue
 
-                cur.execute(f"""
-                    CREATE TABLE IF NOT EXISTS lvl_{lvl_id} (
-                        lvl_value_id INTEGER PRIMARY KEY,
-                        value TEXT UNIQUE
-                    );
-                """)
+                # Aggregate data according to aggregation rules
+                if (module, attr) in aggregation_rules:
+                    if isinstance(data_to_write, pd.DataFrame):
+                        agg_lvls = aggregation_rules[(module, attr)]
+                        agg_lvls = [lvl for lvl in agg_lvls if lvl in data_to_write.columns.names]
+                        data_to_write = data_to_write.T.groupby(agg_lvls).sum().T
 
-                # Pass 1: rename using existing DB mappings
-                res = cur.execute(f"SELECT value, lvl_value_id FROM lvl_{lvl_id}")
-                txt_to_int = dict(res.fetchall())
-                data = data.rename(txt_to_int, axis=ax, level=lvl)
+                prepared.append((module, attr, _prepare_attribute(data_to_write)))
 
-                if ax == 0:
-                    lvl_dtype = data.index.get_level_values(lvl).dtype if len(data.index) > 0 else np.dtype('int64')
-                else:
-                    lvl_dtype = data.columns.get_level_values(lvl).dtype if len(data.columns) > 0 else np.dtype('int64')
+        else:
+            warnings.warn(f'Passed object of type {type(arg)} ignored')
+    return metadata, prepared
 
-                if not pd.api.types.is_integer_dtype(lvl_dtype):
-                    # Some labels not yet in DB; insert only remaining strings, then rename
-                    if ax == 0:
-                        new_vals = [v for v in data.index.unique(lvl) if not isinstance(v, (int, np.integer))]
-                    else:
-                        new_vals = [v for v in data.columns.unique(lvl) if not isinstance(v, (int, np.integer))]
-                    cur.executemany(
-                        f"INSERT OR IGNORE INTO lvl_{lvl_id}(value) VALUES(?)",
-                        [(v,) for v in new_vals]
-                    )
-                    # Pass 2: fetch only the newly inserted mappings
-                    placeholders = ','.join('?' * len(new_vals))
-                    res = cur.execute(
-                        f"SELECT value, lvl_value_id FROM lvl_{lvl_id} WHERE value IN ({placeholders})",
-                        new_vals
-                    )
-                    data = data.rename(dict(res.fetchall()), axis=ax, level=lvl)
 
-            if isinstance(data, pd.DataFrame):
-                # Stack to series (take shortest way)
-                data = data.dropna(axis=1, how='all')
-                if data.shape[1] == 0:
-                    # If no columns remain (i.e. all values in dataframe were NaN)
-                    # return an empty pd.Series with the correct levels
-                    return pd.Series(
-                            index = pd.MultiIndex.from_tuples(
-                                [],
-                                names = lvl_keys
-                            )
-                        )
-                if data.columns.nlevels > data.index.nlevels:
-                    data = (
-                        data.unstack(data.index.names)
-                        .reorder_levels(data.index.names+data.columns.names)
-                        .sort_index()
-                    )
-                else:
-                    if data.columns.nlevels == 1 and isinstance(data.columns, pd.MultiIndex):
-                        # Fix problem with single-level MultiIndex stacking by
-                        # converting to Index
-                        data.columns = data.columns.get_level_values(0)
-                    data = data.stack(data.columns.names)
+def _prepare_attribute(data):
+    """Keep only populated values and one position array per axis."""
+    if not isinstance(data, (pd.Series, pd.DataFrame)):
+        return [], np.array([data])
+    values = data.to_numpy()
+    positions = np.nonzero(pd.notna(values))
+    dimensions = []
+    for axis, pos in zip(data.axes, positions):
+        # Share compact positions across all levels of this axis.
+        pos = pos.astype(np.min_scalar_type(len(axis)), copy=False)
+        for i, name in enumerate(axis.names):
+            labels = axis.get_level_values(i)
+            dimensions.append((name, labels, labels.unique(), pos))
+    return dimensions, values[positions]
 
-            data = data.rename_axis(index = lvl_keys)
-            data = data.dropna()
 
-            assert isinstance(data, pd.Series)
-            assert not data.isna().any()
+def _encode_attribute(attribute, cur, levels):
+    """Resolve labels against the latest committed IDs, including other workers' writes."""
+    dimensions, values = attribute
+    names, keys = [], []
+    for name, labels, unique, pos in dimensions:
+        if name not in levels:
+            cur.execute("INSERT OR IGNORE INTO levels(name) VALUES(?)", (name,))
+            lvl_id, = cur.execute("SELECT lvl_id FROM levels WHERE name=?", (name,)).fetchone()
+            table = f"lvl_{lvl_id}"
+            cur.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
+                lvl_value_id INTEGER PRIMARY KEY, value TEXT UNIQUE
+            )""")
+            mapping = dict(cur.execute(f"SELECT value, lvl_value_id FROM {table}"))
+            levels[name] = table, mapping
 
-    finally:
-        if own_con:
-            con.close()
+        table, mapping = levels[name]
+        # Integer labels already represent database keys.
+        missing = [v for v in unique
+                   if not isinstance(v, (int, np.integer)) and v not in mapping]
+        if missing:
+            cur.executemany(f"INSERT OR IGNORE INTO {table}(value) VALUES(?)",
+                            [(v,) for v in missing])
+            mapping.update(cur.execute(f"SELECT value, lvl_value_id FROM {table}"))
+        ids = np.fromiter((mapping.get(v, v) for v in labels), dtype=np.int64,
+                          count=len(labels))
+        names.append(table)
+        keys.append(ids[pos])
+    return names, keys, values
 
-    return data
-    
+
+def _insert_attribute(cur, attr_id, run_id, names, keys, values, variable_limit):
+    """Bind native Python values in bounded batches within the store transaction."""
+    if not len(values):
+        return
+    columns = ['run_id', *names, 'value']
+    width = len(columns)
+    batch = min(512, variable_limit // width)
+    prefix = f"INSERT INTO attr_{attr_id} ({', '.join(columns)}) VALUES "
+    row = '(' + ','.join(['?'] * width) + ')'
+    # Object conversion keeps integer keys as Python ints, not SQLite blobs.
+    params = np.empty((batch, width), dtype=object)
+    params[:, 0] = run_id
+    for start in range(0, len(values), batch):
+        stop = min(start + batch, len(values))
+        block = params[:stop - start]
+        for i, column in enumerate(keys, 1):
+            block[:, i] = column[start:stop]
+        block[:, -1] = values[start:stop]
+        cur.execute(prefix + ','.join([row] * len(block)), block.ravel().tolist())
+
 
 def _get_check_and_clean_data(module, module_name, attr, zero_tol=1e-6):
 
