@@ -15,6 +15,9 @@ test = ParameterRetriever(
 )
 print(test.data)
 
+assert test.has_parameter('one')
+assert not test.has_parameter('missing_parameter')
+
 # %% Get relation
 assert test.get_rel('A','AG') == \
 {'a1': 'ag1', 'a2': 'ag1', 'a3': 'ag2', 'a4': 'ag2'}

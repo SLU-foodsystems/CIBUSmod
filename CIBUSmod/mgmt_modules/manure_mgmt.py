@@ -253,7 +253,7 @@ class ManureMgmt():
                         "share of manure deposited on pasture."
                     )
 
-                if 'grazing_period' in herd.par.data.index.get_level_values('parameter'):
+                if herd.par.has_parameter('grazing_period'):
 
                     # Clear and set filters
                     herd.par.clear()
@@ -739,7 +739,7 @@ class ManureMgmt():
                 # The parameter 'immobilisation_bedding' is queried by filter levels species,
                 # breed, prod_system, animal and MMS (same as 'mineralisation_storage' below),
                 # and applied to the TAN entering storage.
-                if 'immobilisation_bedding' in self.par.data.index.get_level_values('parameter'):
+                if self.par.has_parameter('immobilisation_bedding'):
                     frac_immobilised = self.par.get_from_frame('immobilisation_bedding', TAN_to_storage)/100
                     TAN_to_storage = TAN_to_storage - multiply_aligned(
                         frac_immobilised,
@@ -767,7 +767,7 @@ class ManureMgmt():
                 # The parameter 'mineralisation_storage' is queried by filter levels species, breed,
                 # prod_system, animal and MMS, and applied to the organic-N fraction (total N minus
                 # TAN) entering storage.
-                if 'mineralisation_storage' in self.par.data.index.get_level_values('parameter'):
+                if self.par.has_parameter('mineralisation_storage'):
                     frac_mineralised = self.par.get_from_frame('mineralisation_storage', to_storage)/100
                     TAN_to_storage = TAN_to_storage + multiply_aligned(
                         frac_mineralised,

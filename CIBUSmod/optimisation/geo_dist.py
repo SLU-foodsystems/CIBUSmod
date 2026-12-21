@@ -1478,7 +1478,7 @@ Constraint C2 was omitted!
         # Get row index from animal herds with max in sub_system constraint (sp,br,ps,ss)
         row_idx = pd.MultiIndex.from_tuples([
             (h.species,h.breed,h.prod_system,h.sub_system) for h in self.herds if
-            'max_share_sub_system' in h.par.data.index.get_level_values('parameter') and
+            h.par.has_parameter('max_share_sub_system') and
             h.sub_system in h.par.get_unique('sub_system', qry='parameter == "max_share_sub_system"')
         ], names=['species', 'breed', 'prod_system', 'sub_system'])
 
